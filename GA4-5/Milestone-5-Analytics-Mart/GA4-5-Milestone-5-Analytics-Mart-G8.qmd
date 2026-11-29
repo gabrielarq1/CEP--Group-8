@@ -1,0 +1,512 @@
+---
+title: "IBM 6500 | Milestone 5"
+subtitle: "Analytics Mart v1 <br> GA4 Secondary Data Series | Group 8"
+author:
+  - "Yushan Huang"
+  - "Simran Kaur"
+  - "Gabriela Raygoza Quintero"
+  - "Alondra Rodriguez"
+date: today
+format:
+  html:
+    fontcolor: "#000000"
+    toc: true
+    toc-depth: 2
+    toc-title: "Table of contents"
+    toc-location: right
+    theme: cosmo
+    css: cep-styles.css
+    embed-resources: true
+    code-copy: true
+    code-fold: false
+    smooth-scroll: true
+    fig-cap-location: bottom
+    tbl-cap-location: top
+    link-external-icon: true
+    link-external-newwindow: true
+execute:
+  eval: false
+---
+
+## About the data
+
+Our CEP decision dashboard isn't ready  yet, so this mart is built on Google's public GA4 demo export for the Google Merchandise Store (`bigquery-public-data.ga4_obfuscated_sample_ecommerce`), which the course allows for groups without their own GA4 data. It has the same schema a linked GA4 property writes to BigQuery, so the mart SQL will run against our own export by changing one table name. The window is the full sample, **Nov 1, 2020 to Jan 31, 2021**.
+
+The mart lives in our project as dataset `gen-lang-client-0044636010.ga4_mart`. Every object and validation result shown here was run in BigQuery on Nov 29, 2026.
+
+# 1. Mart Design Brief
+
+**What this mart is for.** In Milestone 3 every question needed its own long query with `UNNEST(event_params)`, and each of us could easily define a session or a landing page slightly differently. This mart does that work once. It turns 4.3 million raw events into one clean row per session, then gives Looker Studio two small views it can read directly.
+
+**Business questions and KPIs it supports (from our M1 measurement plan).**
+
+| Business question | KPI | Where it comes from |
+|---|---|---|
+| Is traffic growing, and is tracking healthy? | Sessions, users, new-user sessions per day | `v_daily_kpis` |
+| Are visitors engaging? | Engagement rate = engaged_sessions / sessions; engagement time | `v_daily_kpis` |
+| Which channels bring buyers, not just visitors? | Sessions and conversion rate by channel_group | `v_daily_kpis` |
+| Where does the purchase funnel leak? | Sessions with view_item → add_to_cart → checkout → purchase | `v_daily_kpis` |
+| Which entry pages work? | Sessions, engagement and conversion rate by landing_page | `v_landing_pages` |
+| How much revenue, and from where? | Purchases, revenue_usd by channel, device, country | both views |
+
+For the CEP dashboard, the same structure maps directly: view_item stands in for evidence_viewed, add_to_cart for filter_applied, and purchase for evidence_downloaded.
+
+**Grain: one row per session.** A session is identified by `user_pseudo_id` + `ga_session_id`, stored together as `session_key`.
+
+**Why session grain.** Almost every KPI above is a session metric (engagement rate, conversion rate, landing page, channel), and GA4 itself reports most of them per session. Event grain would keep the UNNEST problem and make Looker Studio slow. User-day grain would lose the landing page and blur sessions together when someone visits twice in a day. Session grain is the smallest unit where every breakdown has one clean value, and it's still small enough (360,129 rows, 126 MB) to query cheaply.
+
+**In scope for v1.** Sessions, engagement, funnel flags, purchases and revenue. Breakdowns by date, channel (source / medium), landing page, device, browser, country and region.
+
+**Out of scope for v1.** Item-level data (which products sold), user-level lifetime metrics and cohorts, session-level campaign attribution, and refunds. The sample only carries the user's first source, so true per-session channel attribution waits for our own export.
+
+# 2. BigQuery Tables and Views
+
+The mart has three objects, built in order. Only the table touches the raw export and uses `UNNEST`; both views read flat columns from the table.
+
+![Mart workflow. UNNEST runs once, in the table build; everything downstream reads flat columns.](screenshots/workflow.png)
+
+| Object | Type | Grain | Built for |
+|---|---|---|---|
+| `mart_sessions` | Table, clustered by session_date, channel_group, device_category | One row per session | Analysis in SQL and R; the source for both views |
+| `v_daily_kpis` | View | Date × channel × device × country | Looker Studio KPI scorecards, trends, channel and device breakdowns |
+| `v_landing_pages` | View | Date × landing page × channel × device | Looker Studio landing page table |
+
+: Mart objects. {.striped}
+
+**Why a table and two views.** The table does the expensive flattening once, so Looker Studio never pays for it. The views stay live: if the table is rebuilt, they update automatically. The views store counts only, never rates, so rates such as engagement rate are calculated in Looker Studio (`SUM(engaged_sessions) / SUM(sessions)`) and stay correct whether someone looks at one day or the whole quarter.
+
+**Why clustered and not partitioned.** Our project runs in BigQuery sandbox, which automatically expires partitions older than 60 days. Partitioning by `session_date` would have deleted every row, since the data is from 2020. Clustering gives similar speed-ups for date and channel filters without that problem. With our own live export on a billed project, we'd partition by `session_date`.
+
+## Object 1: `mart_sessions` (table)
+
+```sql
+-- ============================================================
+-- IBM 6500 | Milestone 5: Analytics Mart v1 | Group 8
+-- Step 0 + Object 1: dataset + mart_sessions (TABLE)
+-- Grain: ONE ROW PER SESSION (user_pseudo_id + ga_session_id)
+-- Source: bigquery-public-data.ga4_obfuscated_sample_ecommerce
+-- Window: 2020-11-01 to 2021-01-31 (full sample)
+-- This is the only object that uses UNNEST. Everything downstream
+-- reads flat columns from here.
+-- Note: not partitioned on purpose. BigQuery sandbox expires
+-- partitions older than 60 days, which would delete all 2020 data.
+-- Clustered instead, which still speeds up filtered queries.
+-- ============================================================
+
+-- Step 0: create the mart dataset (same US location as the source)
+CREATE SCHEMA IF NOT EXISTS `gen-lang-client-0044636010.ga4_mart`
+OPTIONS (location = 'US');
+
+-- Object 1: session-level table
+CREATE OR REPLACE TABLE `gen-lang-client-0044636010.ga4_mart.mart_sessions`
+CLUSTER BY session_date, channel_group, device_category
+AS
+WITH events AS (
+  -- Flatten the parameters we need once, at event level
+  SELECT
+    user_pseudo_id,
+    (SELECT value.int_value FROM UNNEST(event_params) WHERE key = 'ga_session_id') AS ga_session_id,
+    PARSE_DATE('%Y%m%d', event_date) AS event_date,
+    event_timestamp,
+    event_name,
+    REGEXP_REPLACE(
+      (SELECT value.string_value FROM UNNEST(event_params) WHERE key = 'page_location'),
+      r'\?.*$', '')                                                                    AS page_location,
+    (SELECT value.string_value FROM UNNEST(event_params) WHERE key = 'page_title')      AS page_title,
+    (SELECT COALESCE(value.string_value, CAST(value.int_value AS STRING))
+       FROM UNNEST(event_params) WHERE key = 'session_engaged')                         AS session_engaged,
+    (SELECT value.int_value FROM UNNEST(event_params) WHERE key = 'engagement_time_msec') AS engagement_time_msec,
+    ecommerce.purchase_revenue_in_usd,
+    traffic_source.source  AS first_user_source,
+    traffic_source.medium  AS first_user_medium,
+    traffic_source.name    AS first_user_campaign,
+    device.category        AS device_category,
+    device.operating_system,
+    device.web_info.browser AS browser,
+    geo.country,
+    geo.region
+  FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_*`
+  WHERE _TABLE_SUFFIX BETWEEN '20201101' AND '20210131'
+)
+SELECT
+  -- Identifiers
+  CONCAT(user_pseudo_id, '-', CAST(ga_session_id AS STRING)) AS session_key,
+  user_pseudo_id,
+  ga_session_id,
+  MIN(event_date)                                       AS session_date,
+  TIMESTAMP_MICROS(MIN(event_timestamp))                AS session_start_ts,
+
+  -- Landing page = first page_view of the session
+  ARRAY_AGG(IF(event_name = 'page_view', page_location, NULL) IGNORE NULLS
+            ORDER BY event_timestamp LIMIT 1)[SAFE_OFFSET(0)] AS landing_page,
+  ARRAY_AGG(IF(event_name = 'page_view', page_title, NULL) IGNORE NULLS
+            ORDER BY event_timestamp LIMIT 1)[SAFE_OFFSET(0)] AS landing_page_title,
+
+  -- Acquisition (user's FIRST source, the only source field in this export)
+  ANY_VALUE(first_user_source)   AS first_user_source,
+  ANY_VALUE(first_user_medium)   AS first_user_medium,
+  ANY_VALUE(first_user_campaign) AS first_user_campaign,
+  CASE
+    WHEN ANY_VALUE(first_user_medium) IN ('<Other>', '(data deleted)')
+      OR ANY_VALUE(first_user_medium) IS NULL                          THEN 'Unattributed (obfuscated)'
+    WHEN ANY_VALUE(first_user_source) = '(direct)'                     THEN 'Direct'
+    WHEN ANY_VALUE(first_user_medium) = 'organic'                      THEN 'Organic Search'
+    WHEN ANY_VALUE(first_user_medium) IN ('cpc', 'ppc', 'paid')        THEN 'Paid Search'
+    WHEN ANY_VALUE(first_user_medium) = 'referral'                     THEN 'Referral'
+    WHEN LOWER(ANY_VALUE(first_user_medium)) LIKE '%email%'            THEN 'Email'
+    ELSE 'Other'
+  END                                                                  AS channel_group,
+
+  -- Device and geo (first value seen in the session)
+  ANY_VALUE(device_category)   AS device_category,
+  ANY_VALUE(operating_system)  AS operating_system,
+  ANY_VALUE(browser)           AS browser,
+  ANY_VALUE(country)           AS country,
+  ANY_VALUE(region)            AS region,
+
+  -- Metrics (all additive)
+  COUNT(*)                                        AS events,
+  COUNTIF(event_name = 'page_view')               AS page_views,
+  COUNTIF(event_name = 'view_item')               AS view_item_events,
+  COUNTIF(event_name = 'add_to_cart')             AS add_to_cart_events,
+  COUNTIF(event_name = 'begin_checkout')          AS begin_checkout_events,
+  COUNTIF(event_name = 'add_payment_info')        AS add_payment_info_events,
+  COUNTIF(event_name = 'purchase')                AS purchases,
+  ROUND(SUM(IF(event_name = 'purchase', purchase_revenue_in_usd, 0)), 2) AS revenue_usd,
+  ROUND(SUM(IFNULL(engagement_time_msec, 0)) / 1000, 1)                  AS engagement_time_sec,
+
+  -- Session flags (0/1, so they sum into counts)
+  IF(MAX(session_engaged) = '1', 1, 0)                   AS is_engaged_session,
+  IF(COUNTIF(event_name = 'first_visit') > 0, 1, 0)       AS is_new_user,
+  IF(COUNTIF(event_name = 'view_item') > 0, 1, 0)         AS has_view_item,
+  IF(COUNTIF(event_name = 'add_to_cart') > 0, 1, 0)       AS has_add_to_cart,
+  IF(COUNTIF(event_name = 'begin_checkout') > 0, 1, 0)    AS has_begin_checkout,
+  IF(COUNTIF(event_name = 'purchase') > 0, 1, 0)          AS is_converting_session
+FROM events
+WHERE ga_session_id IS NOT NULL        -- events without a session id can't be sessionized (counted in validation V5)
+GROUP BY user_pseudo_id, ga_session_id;
+```
+
+![Both statements ran successfully: the dataset and the table.](screenshots/s1_create_table.png)
+
+![Table details: clustered by session_date, channel_group and device_category.](screenshots/s3_details.png){width=70%}
+
+![Storage: 360,129 rows, 125.61 MB.](screenshots/s4_storage.png){width=40%}
+
+![Output schema of mart_sessions in BigQuery (first 18 of 31 fields; the full list is in the data dictionary).](screenshots/s2_schema.png)
+
+## Objects 2 and 3: `v_daily_kpis` and `v_landing_pages` (views)
+
+```sql
+-- ============================================================
+-- IBM 6500 | Milestone 5: Analytics Mart v1 | Group 8
+-- Objects 2 and 3: Looker Studio-ready views (no UNNEST)
+-- Both read only from mart_sessions, so every KPI uses the
+-- same session logic. Views store counts only; rates are
+-- calculated in Looker Studio (e.g. SUM(engaged_sessions)/SUM(sessions))
+-- so they stay correct at any level of rollup.
+-- Run each CREATE VIEW statement separately.
+-- ============================================================
+
+-- Object 2: daily KPIs by channel, device and country
+CREATE OR REPLACE VIEW `gen-lang-client-0044636010.ga4_mart.v_daily_kpis` AS
+SELECT
+  session_date,
+  channel_group,
+  device_category,
+  country,
+  COUNT(*)                        AS sessions,
+  COUNT(DISTINCT user_pseudo_id)  AS users,          -- NOT additive across rows
+  SUM(is_new_user)                AS new_user_sessions,
+  SUM(is_engaged_session)         AS engaged_sessions,
+  SUM(page_views)                 AS page_views,
+  SUM(has_view_item)              AS sessions_with_view_item,
+  SUM(has_add_to_cart)            AS sessions_with_add_to_cart,
+  SUM(has_begin_checkout)         AS sessions_with_checkout,
+  SUM(is_converting_session)      AS converting_sessions,
+  SUM(purchases)                  AS purchases,
+  ROUND(SUM(revenue_usd), 2)      AS revenue_usd,
+  ROUND(SUM(engagement_time_sec), 1) AS engagement_time_sec
+FROM `gen-lang-client-0044636010.ga4_mart.mart_sessions`
+GROUP BY session_date, channel_group, device_category, country;
+
+
+-- Object 3: landing page performance by day, channel and device
+CREATE OR REPLACE VIEW `gen-lang-client-0044636010.ga4_mart.v_landing_pages` AS
+SELECT
+  session_date,
+  IFNULL(landing_page, '(no page_view in session)') AS landing_page,
+  landing_page_title,
+  channel_group,
+  device_category,
+  COUNT(*)                        AS sessions,         -- = entrances to this page
+  SUM(is_engaged_session)         AS engaged_sessions,
+  SUM(is_new_user)                AS new_user_sessions,
+  SUM(has_add_to_cart)            AS sessions_with_add_to_cart,
+  SUM(is_converting_session)      AS converting_sessions,
+  SUM(purchases)                  AS purchases,
+  ROUND(SUM(revenue_usd), 2)      AS revenue_usd
+FROM `gen-lang-client-0044636010.ga4_mart.mart_sessions`
+GROUP BY 1, 2, 3, 4, 5;   -- by position, so the IFNULL'd landing_page is what gets grouped
+```
+
+![Both views created successfully.](screenshots/s5_views.png)
+
+**Output schema of the views.**
+
+| Field | Type | v_daily_kpis | v_landing_pages |
+|---|---|:-:|:-:|
+| session_date | DATE | ✓ | ✓ |
+| channel_group | STRING | ✓ | ✓ |
+| device_category | STRING | ✓ | ✓ |
+| country | STRING | ✓ | |
+| landing_page | STRING | | ✓ |
+| landing_page_title | STRING | | ✓ |
+| sessions | INT64 | ✓ | ✓ |
+| users | INT64 | ✓ | |
+| new_user_sessions | INT64 | ✓ | ✓ |
+| engaged_sessions | INT64 | ✓ | ✓ |
+| page_views | INT64 | ✓ | |
+| sessions_with_view_item | INT64 | ✓ | |
+| sessions_with_add_to_cart | INT64 | ✓ | ✓ |
+| sessions_with_checkout | INT64 | ✓ | |
+| converting_sessions | INT64 | ✓ | ✓ |
+| purchases | INT64 | ✓ | ✓ |
+| revenue_usd | FLOAT64 | ✓ | ✓ |
+| engagement_time_sec | FLOAT64 | ✓ | |
+
+: View output schemas. {.striped}
+
+**What reuse looks like.** The "events per day" question from Milestone 3 needed an `UNNEST` subquery just to count sessions. Against the mart, a daily sessions and conversion trend is a plain `GROUP BY`:
+
+```sql
+-- Daily sessions, engagement rate and conversion rate, no UNNEST
+SELECT
+  session_date,
+  SUM(sessions)                                        AS sessions,
+  ROUND(SUM(engaged_sessions)    / SUM(sessions), 3)   AS engagement_rate,
+  ROUND(SUM(converting_sessions) / SUM(sessions), 4)   AS conversion_rate
+FROM `gen-lang-client-0044636010.ga4_mart.v_daily_kpis`
+GROUP BY session_date
+ORDER BY session_date;
+```
+
+## The mart in action
+
+To check the views answer real KPI questions, we ran one channel query against `v_daily_kpis`. It's a plain `GROUP BY` with rates calculated from the stored counts, the same way Looker Studio will do it.
+
+```sql
+SELECT
+  channel_group,
+  SUM(sessions) AS sessions,
+  ROUND(100 * SUM(engaged_sessions) / SUM(sessions), 1)     AS engagement_rate_pct,
+  ROUND(100 * SUM(converting_sessions) / SUM(sessions), 2)  AS conversion_rate_pct,
+  ROUND(SUM(revenue_usd), 0)                                AS revenue_usd
+FROM `gen-lang-client-0044636010.ga4_mart.v_daily_kpis`
+GROUP BY channel_group
+ORDER BY sessions DESC;
+```
+
+![Channel KPIs from v_daily_kpis.](screenshots/kpi_channels.png)
+
+![Session conversion rate by channel, from the query above.](screenshots/kpi_channels_chart.png)
+
+| Channel | Sessions | Engagement rate | Conversion rate | Revenue | Revenue per session |
+|---|---:|---:|---:|---:|---:|
+| Organic Search | 122,841 | 92.4% | 1.10% | $104,007 | $0.85 |
+| Direct | 83,459 | 89.6% | 1.29% | $79,650 | $0.95 |
+| Unattributed (obfuscated) | 74,687 | 85.2% | 1.62% | $85,931 | $1.15 |
+| Referral | 63,524 | 83.6% | 1.66% | $83,521 | $1.31 |
+| Paid Search | 15,618 | 96.4% | 0.98% | $9,056 | $0.58 |
+| **Total** | **360,129** | | | **$362,165** | |
+
+: Channel KPIs from v_daily_kpis. Revenue per session is revenue / sessions. {.striped}
+
+**What it shows.** The view's totals match the table exactly (360,129 sessions, $362,165), so a dashboard built on it starts from validated numbers. Organic Search brings the most sessions, but Referral converts best (1.66%) and earns the most per session ($1.31). Paid Search has the highest engagement rate (96.4%) yet the lowest conversion rate (0.98%) and revenue per session ($0.58): paid visitors look around but rarely buy, which makes it a budget question worth raising. Engagement rates above 80% for every channel are unusually high, possibly a quirk of the obfuscated sample, so we'd treat engagement as directional until we see our own data. The unattributed group converts well and holds about a quarter of revenue, which is the cost of the sample's masking.
+
+# 3. Data Dictionary
+
+## `mart_sessions`
+
+| Field | Type | Definition | Caveats |
+|---|---|---|---|
+| `session_key` | STRING | Unique ID for the session: user_pseudo_id + '-' + ga_session_id. | Unique per row (V1). Stable within this export only. |
+| `user_pseudo_id` | STRING | GA4's anonymous browser/device ID. | A person on two devices, or who clears cookies, counts as two users. Not a real person ID. |
+| `ga_session_id` | INT64 | GA4's session number, taken from event_params. | Only unique together with user_pseudo_id. |
+| `session_date` | DATE | Date of the session's first event. | Sessions crossing midnight are dated by their start. Export dates follow the property's time zone. |
+| `session_start_ts` | TIMESTAMP | Time of the session's first event (UTC). | Stored in UTC, so it can fall on a different calendar day than session_date. |
+| `landing_page` | STRING | URL of the first page_view in the session, query string removed. | NULL for 7.34% of sessions with no page_view (V3). Hostnames aren't merged, so the home page appears under several URLs. |
+| `landing_page_title` | STRING | Page title of that first page_view. | Same NULL cases as landing_page. Titles can repeat across different URLs. |
+| `first_user_source` | STRING | Source that first brought this user to the site (traffic_source.source). | User-level first touch, not this session's source. 33% masked as <Other> or (data deleted) in the sample. |
+| `first_user_medium` | STRING | Medium of that first visit, e.g. organic, referral, cpc. | Same first-touch caveat. 21% masked. |
+| `first_user_campaign` | STRING | Campaign name of that first visit (traffic_source.name). | Mostly placeholders in the sample; not used in the views. |
+| `channel_group` | STRING | Our channel grouping from first-user source/medium: Direct, Organic Search, Paid Search, Referral, Email, Other, or Unattributed (obfuscated). | Our own rules, simpler than GA4's default channel grouping, so totals won't match the GA4 UI exactly. 20.74% Unattributed. |
+| `device_category` | STRING | desktop, mobile or tablet. | Complete (0% missing). |
+| `operating_system` | STRING | Device operating system. | Can be masked in the sample. |
+| `browser` | STRING | Web browser. | Can be masked in the sample. |
+| `country` | STRING | Country from IP address. | IP-based, so VPNs shift location. 0.8% missing. |
+| `region` | STRING | State or region from IP address. | Less reliable than country; often (not set). |
+| `events` | INT64 | All events in the session. | Includes automatic events (user_engagement, scroll), so it measures activity, not intent. |
+| `page_views` | INT64 | page_view events in the session. | Counts reloads and repeat views. |
+| `view_item_events` | INT64 | Product views (CEP stand-in: evidence_viewed). | Counts events, not unique products. |
+| `add_to_cart_events` | INT64 | Add-to-cart events (CEP stand-in: filter_applied). | Counts events, not unique items. |
+| `begin_checkout_events` | INT64 | Checkout starts. | A user may start checkout several times in one session. |
+| `add_payment_info_events` | INT64 | Payment-info steps. | Included because M3 found the biggest checkout drop before this step. |
+| `purchases` | INT64 | Purchase events (CEP stand-in: evidence_downloaded). | Counted as events. Transaction IDs are masked in the sample, so duplicates can't be removed. |
+| `revenue_usd` | FLOAT64 | Revenue from purchase events, in USD. | Refunds not subtracted. Totals $362,165.00 (V2). |
+| `engagement_time_sec` | FLOAT64 | Total engagement time in the session, in seconds. | Only counts time the page was in focus; time on the last page can be lost. |
+| `is_engaged_session` | INT64 | 1 if GA4 flagged the session engaged (10+ seconds, a key event, or 2+ page views). | Uses GA4's own session_engaged flag rather than recalculating it. |
+| `is_new_user` | INT64 | 1 if the session contains a first_visit event. | Returning visitors who cleared cookies count as new. |
+| `has_view_item` | INT64 | 1 if the session viewed at least one product. | Funnel flag; sums into sessions with that step. |
+| `has_add_to_cart` | INT64 | 1 if the session added something to cart. | Funnel flag; not a strict in-order sequence. |
+| `has_begin_checkout` | INT64 | 1 if the session started checkout. | Funnel flag. |
+| `is_converting_session` | INT64 | 1 if the session had at least one purchase. | Numerator for session conversion rate. |
+
+: mart_sessions data dictionary (31 fields). {.striped}
+
+
+## View-only fields
+
+| Field | Definition | Caveats |
+|---|---|---|
+| `sessions` | Number of sessions in the row. In v_landing_pages this equals entrances to that page. | Additive; safe to sum. |
+| `users` | Distinct users in the row (v_daily_kpis only). | **Not additive.** Summing across days, channels or countries double counts returning users. For an exact total, count distinct user_pseudo_id in mart_sessions. |
+| `new_user_sessions` | Sessions with a first_visit event. | Additive. |
+| `engaged_sessions` | Sum of is_engaged_session. | Divide by sessions in Looker Studio for engagement rate. |
+| `sessions_with_view_item / _add_to_cart / _checkout` | Sessions that reached each funnel step. | Additive. Divide neighboring steps for step conversion. |
+| `converting_sessions` | Sessions with at least one purchase. | Divide by sessions for conversion rate. |
+| `landing_page (view)` | Same as the table, with NULL replaced by '(no page_view in session)'. | Keeps those sessions in totals instead of dropping them. |
+
+: Fields that exist only in the views. Every other view field is a sum of the table field with the same name. {.striped}
+
+
+**General caveats that apply to every field.**
+
+- *Obfuscation.* Google deliberately masks parts of this sample with `<Other>`, `NULL` and empty strings, and notes its internal consistency is limited. This affects source, medium and some page values most.
+- *Consent and thresholds.* The BigQuery export has no data thresholds and no modeled data. Visitors who declined analytics cookies would show up in a live export without a stable `user_pseudo_id`; the sample doesn't include consent fields, so we can't measure that here.
+- *Sessionization.* We use GA4's own `ga_session_id` rather than rebuilding sessions with a 30-minute timeout. A session that crosses midnight stays one row, dated by its first event.
+- *Expiry.* Sandbox tables expire after 60 days. `mart_sessions` expires on Jan 28, 2027, and can be rebuilt by rerunning the SQL.
+
+# 4. Validation Queries
+
+```sql
+-- ============================================================
+-- IBM 6500 | Milestone 5: Analytics Mart v1 | Group 8
+-- Validation queries (run each one separately)
+-- ============================================================
+
+-- V1. Row counts, uniqueness and date coverage
+-- Expect: rows = distinct_session_keys (grain is truly one row per session)
+--         92 distinct dates, 2020-11-01 to 2021-01-31
+SELECT
+  COUNT(*)                        AS rows_in_mart,
+  COUNT(DISTINCT session_key)     AS distinct_session_keys,
+  COUNT(DISTINCT user_pseudo_id)  AS distinct_users,
+  COUNT(DISTINCT session_date)    AS distinct_dates,
+  MIN(session_date)               AS first_date,
+  MAX(session_date)               AS last_date
+FROM `gen-lang-client-0044636010.ga4_mart.mart_sessions`;
+
+
+-- V2. Metric totals: mart vs raw export
+-- Expect: diff = 0 for every metric (raw side uses the same session-id filter)
+WITH raw AS (
+  SELECT
+    COUNT(*)                          AS events,
+    COUNTIF(event_name = 'page_view') AS page_views,
+    COUNTIF(event_name = 'purchase')  AS purchases,
+    ROUND(SUM(IF(event_name = 'purchase', ecommerce.purchase_revenue_in_usd, 0)), 2) AS revenue_usd,
+    COUNT(DISTINCT CONCAT(user_pseudo_id, '-', CAST(
+      (SELECT value.int_value FROM UNNEST(event_params) WHERE key = 'ga_session_id') AS STRING))) AS sessions
+  FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_*`
+  WHERE _TABLE_SUFFIX BETWEEN '20201101' AND '20210131'
+    AND (SELECT value.int_value FROM UNNEST(event_params) WHERE key = 'ga_session_id') IS NOT NULL
+),
+mart AS (
+  SELECT
+    SUM(events)      AS events,
+    SUM(page_views)  AS page_views,
+    SUM(purchases)   AS purchases,
+    ROUND(SUM(revenue_usd), 2) AS revenue_usd,
+    COUNT(*)         AS sessions
+  FROM `gen-lang-client-0044636010.ga4_mart.mart_sessions`
+)
+SELECT 'events' AS metric, raw.events AS raw_value, mart.events AS mart_value, mart.events - raw.events AS diff FROM raw, mart
+UNION ALL SELECT 'page_views', raw.page_views, mart.page_views, mart.page_views - raw.page_views FROM raw, mart
+UNION ALL SELECT 'purchases',  raw.purchases,  mart.purchases,  mart.purchases  - raw.purchases  FROM raw, mart
+UNION ALL SELECT 'sessions',   raw.sessions,   mart.sessions,   mart.sessions   - raw.sessions   FROM raw, mart
+UNION ALL SELECT 'revenue_usd (cents)', CAST(raw.revenue_usd * 100 AS INT64), CAST(mart.revenue_usd * 100 AS INT64),
+                 CAST(mart.revenue_usd * 100 AS INT64) - CAST(raw.revenue_usd * 100 AS INT64) FROM raw, mart;
+
+
+-- V3. Missingness of key dimensions
+-- Share of sessions where each breakdown is NULL, blank or an obfuscated placeholder
+SELECT
+  COUNT(*) AS sessions,
+  ROUND(100 * COUNTIF(landing_page IS NULL) / COUNT(*), 2)                                         AS pct_no_landing_page,
+  ROUND(100 * COUNTIF(first_user_source IS NULL OR first_user_source IN ('', '<Other>', '(data deleted)')) / COUNT(*), 2) AS pct_source_missing,
+  ROUND(100 * COUNTIF(first_user_medium IS NULL OR first_user_medium IN ('', '<Other>', '(data deleted)')) / COUNT(*), 2) AS pct_medium_missing,
+  ROUND(100 * COUNTIF(channel_group = 'Unattributed (obfuscated)') / COUNT(*), 2)                  AS pct_channel_unattributed,
+  ROUND(100 * COUNTIF(device_category IS NULL OR device_category = '') / COUNT(*), 2)              AS pct_device_missing,
+  ROUND(100 * COUNTIF(country IS NULL OR country IN ('', '(not set)')) / COUNT(*), 2)              AS pct_country_missing
+FROM `gen-lang-client-0044636010.ga4_mart.mart_sessions`;
+
+
+-- V4. Views reconcile to the table
+-- Expect: all three session totals match, and purchases match
+SELECT 'mart_sessions'   AS object, COUNT(*)      AS sessions, SUM(purchases) AS purchases FROM `gen-lang-client-0044636010.ga4_mart.mart_sessions`
+UNION ALL
+SELECT 'v_daily_kpis',              SUM(sessions),             SUM(purchases)              FROM `gen-lang-client-0044636010.ga4_mart.v_daily_kpis`
+UNION ALL
+SELECT 'v_landing_pages',           SUM(sessions),             SUM(purchases)              FROM `gen-lang-client-0044636010.ga4_mart.v_landing_pages`;
+
+-- (A planned V5 check for events without ga_session_id was dropped: V2 shows
+--  mart events = 4,295,584 = every event in the export, so nothing is excluded.)
+```
+
+## V1. Row counts, uniqueness and date coverage
+
+![V1 result.](screenshots/v1.png)
+
+**Result: pass.** 360,129 rows and 360,129 distinct session keys, so the grain really is one row per session with no duplicates. All 92 dates from Nov 1, 2020 to Jan 31, 2021 are present. The mart holds 270,154 distinct users, exactly the number in the raw export, so no user was lost in the build.
+
+## V2. Metric totals: mart vs raw export
+
+![V2 result.](screenshots/v2.png)
+
+**Result: pass.** Every difference is zero. Events (4,295,584), page views (1,350,428), sessions (360,129), purchases (5,692) and revenue ($362,165.00) all match the raw export exactly. The events total also equals the full export, which means every event in the sample carries a `ga_session_id`, and the `WHERE ga_session_id IS NOT NULL` filter removes nothing. With our own data this check would show how many events fall outside sessions.
+
+## V3. Missingness of key dimensions
+
+![V3 result.](screenshots/v3.png)
+
+| Dimension | % of sessions missing or masked | Read |
+|---|---:|---|
+| landing_page | 7.34% | Sessions with only non-page events (no page_view recorded); kept as "(no page_view in session)" in the view |
+| first_user_source | 33.19% | Heavy obfuscation in the sample |
+| first_user_medium | 20.74% | Less masked than source |
+| channel_group (Unattributed) | 20.74% | Built from medium, so it recovers ~12 points that source alone would lose |
+| device_category | 0.00% | Complete |
+| country | 0.80% | Nearly complete |
+
+: V3 missingness summary. {.striped}
+
+![Share of sessions missing or masked per dimension, from V3.](screenshots/v3_chart.png)
+
+**Result: acceptable, with documented limits.** Device and geo are reliable breakdowns. Channel is usable but a fifth of sessions can't be attributed, so channel shares in the dashboard should carry a note. The 7.34% of sessions without a landing page contain real activity, just no page_view event, so they stay in the totals rather than being dropped.
+
+## V4. Views reconcile to the table
+
+![V4 result.](screenshots/v4.png)
+
+**Result: pass.** Both views add up to exactly the table's 360,129 sessions and 5,692 purchases, so no rows are lost or duplicated by the grouping. A KPI built on either view will match the table.
+
+**Summary.** The mart has the intended grain, reproduces the raw totals exactly, and passes straight through to both views. The main limit is attribution, which comes from the dataset rather than the mart.
+
+# Appendix
+
+- **GitHub Repository:** <https://github.com/gabrielarq1/CEP--Group-8/tree/main/GA4-5/Milestone-5-Analytics-Mart>
+- **GitHub Pages:** <https://gabrielarq1.github.io/CEP--Group-8/GA4-5/Milestone-5-Analytics-Mart/GA4-5-Milestone-5-Analytics-Mart-G8.html>
+- **SQL files:** `01_create_mart_sessions.sql`, `02_create_views.sql`, `03_validation_queries.sql`
+- **Mart dataset:** `gen-lang-client-0044636010.ga4_mart`
+- **Source:** `bigquery-public-data.ga4_obfuscated_sample_ecommerce`, Nov 1, 2020 to Jan 31, 2021 ([Google, BigQuery sample dataset for GA4 ecommerce](https://developers.google.com/analytics/bigquery/web-ecommerce-demo-dataset))
