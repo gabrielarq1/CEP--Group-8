@@ -273,6 +273,6 @@ If our BigQuery numbers are a few percent off from the GA4 interface, that's exp
 # Appendix
 
 -   **GitHub Repository:** <https://github.com/gabrielarq1/CEP--Group-8/tree/main/GA4-3/Milestone-3-BigQuery-Export>
--   **GitHub Pages:** <https://gabrielarq1.github.io/CEP--Group-8/GA4-3/Milestone-3-BigQuery-Export/Milestone-3-BigQuery-Export-First-5-Queries-G8.html>
+-   **GitHub Pages:** <https://gabrielarq1.github.io/CEP--Group-8/GA4-3/Milestone-3-BigQuery-Export/Milestone-3-BigQuery-Export-First-5-Queries-G8.html?utm_source=chatgpt.com>
 -   SQL file: `milestone3_first5.sql`
 -   Dataset: `bigquery-public-data.ga4_obfuscated_sample_ecommerce`, Nov 1, 2020 to Jan 31, 2021
