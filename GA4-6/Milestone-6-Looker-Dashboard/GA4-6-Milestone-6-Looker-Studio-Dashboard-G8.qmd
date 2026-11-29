@@ -1,0 +1,137 @@
+---
+title: "IBM 6500 | Milestone 6"
+subtitle: "Looker Studio Dashboard v1 <br> GA4 Secondary Data Series | Group 8"
+author:
+  - "Yushan Huang"
+  - "Simran Kaur"
+  - "Gabriela Raygoza Quintero"
+  - "Alondra Rodriguez"
+date: today
+format:
+  html:
+    fontcolor: "#000000"
+    toc: true
+    toc-depth: 2
+    toc-title: "Table of contents"
+    toc-location: right
+    theme: cosmo
+    css: cep-styles.css
+    embed-resources: true
+    smooth-scroll: true
+    fig-cap-location: bottom
+    tbl-cap-location: top
+    link-external-icon: true
+    link-external-newwindow: true
+execute:
+  eval: false
+---
+
+## About this dashboard
+
+The dashboard answers one question for a stakeholder: is the store turning visitors into buyers, and if not, where is it losing them? It's a single page that reads top to bottom. The KPI row gives the headline, with conversion rate as the North Star. The charts below explain what's driving it: traffic over time, channel, device funnel and landing pages. Use the date range and the Channel, Device and Country filters to test whether a pattern holds for a specific segment.
+
+The data is Google's public GA4 demo export for the Google Merchandise Store (Nov 1, 2020 to Jan 31, 2021), which the course allows as a stand-in until our CEP dashboard has its own GA4 traffic.
+
+# 1. Dashboard Link
+
+**Live dashboard:** <https://lookerstudio.google.com/reporting/9368685d-8889-4c21-838c-bddadeb05c01>
+
+Sharing is set to *Unlisted, Viewer*: anyone with the link can view it without signing in to our Google Cloud project, and nobody but the owner can edit it. The data sources use the owner's credentials, so viewers don't need BigQuery access. It opens on the full date range (Nov 1, 2020 to Jan 31, 2021) instead of Looker Studio's default "last 28 days", which would show nothing for 2020 data.
+
+# 2. Dashboard Requirements Checklist
+
+| Requirement | How we met it | Where |
+|---|---|---|
+| Date range control | Fixed default range Nov 1, 2020 to Jan 31, 2021; viewers can change it and every chart follows | Top right of the header |
+| At least 2 filters | Three drop-downs: **Channel**, **Device**, **Country**. Each filters both data sources, so the scorecards, charts and landing page table all respond together | Row under the header |
+| Core KPI scorecards with correct calculations | Sessions, Engagement rate, **Conversion rate (North Star)**, Purchases, Revenue, Revenue per session. Totals match Milestone 5 validation exactly (360,129 sessions, 5,692 purchases, $362,165) | KPI row |
+| At least 1 calculated field | Five, built in the data source (see below): Engagement rate, Conversion rate, Revenue per session, Cart rate, Checkout to purchase | Data source `v_daily_kpis` |
+| At least 3 charts/tables that diagnose drivers | (1) Daily sessions vs conversion rate trend, (2) Conversion rate by channel, (3) Funnel by device, (4) Top 10 landing pages with conversion and revenue | Body of the page |
+| Notes panel: definitions, caveats, known issues | Pale gold panel on the right with all three sections | Right column |
+
+: Requirements checklist. {.striped}
+
+## Data source quality
+
+The dashboard reads only from the two Milestone 5 views, never from the raw export. That matters for three reasons. The heavy `UNNEST` work happened once in `mart_sessions`, so the dashboard queries flat, pre-aggregated rows and loads quickly. Every chart uses the same session definition, so a number on one chart can't disagree with another. And the totals were already reconciled to the raw data (V2 and V4 in Milestone 5), so the scorecards start from checked numbers.
+
+Raw column names were renamed in the data source to readable labels (`channel_group` → Channel, `revenue_usd` → Revenue as USD currency, and so on), so a stakeholder never sees a database field name.
+
+## KPI logic
+
+All rates are calculated fields that divide **sums**, never averages of pre-computed rates:
+
+| Calculated field | Formula | Type |
+|---|---|---|
+| Engagement rate | `SUM(engaged_sessions) / SUM(sessions)` | Percent |
+| Conversion rate (North Star) | `SUM(converting_sessions) / SUM(sessions)` | Percent |
+| Revenue per session | `SUM(revenue_usd) / SUM(sessions)` | Currency (USD) |
+| Cart rate | `SUM(sessions_with_add_to_cart) / SUM(sessions_with_view_item)` | Percent |
+| Checkout to purchase | `SUM(converting_sessions) / SUM(sessions_with_checkout)` | Percent |
+
+: Calculated fields. {.striped}
+
+Because the mart views store counts and Looker Studio divides the sums at whatever level the viewer picks, a rate stays correct for one day, one channel or the whole quarter. Averaging daily conversion rates instead would give small days the same weight as Black Friday and produce the wrong answer.
+
+`users` is deliberately left off the dashboard. A user who visits on two days appears in two rows of `v_daily_kpis`, so summing users double counts them. We renamed the field "Users (not additive)" in the data source so no one adds it to a chart by mistake.
+
+![The `v_daily_kpis` data source with its five calculated fields set to Percent and Currency.](screenshots/tour5_calc_fields.png)
+
+## Filter check
+
+To prove the filters work across both data sources, we filtered to **Paid Search** and compared against Milestone 5's channel query. The dashboard showed 15,618 sessions, 0.98% conversion rate and $9,056 revenue, exactly matching the mart. The landing page table, which uses the other data source, filtered too.
+
+# 3. Dashboard Walkthrough
+
+**North Star vs diagnostics.** We chose conversion rate as our North Star: the share of sessions that end in at least one purchase. For us, it's the clearest single sign of whether the store is turning visitors into buyers. We treat everything else on the page as a diagnostic. Sessions and engagement tell us whether enough of the right people are arriving. The channel, device, funnel and landing page views help us work out why conversion moved. We designed the page to be read top to bottom: start with the North Star, then use the diagnostics to find the cause.
+
+## Screen 1: The overview
+
+![Top of the dashboard with numbered callouts.](screenshots/tour1_annotated.jpg)
+
+1. **Date range control.** Opens on the full quarter. Change it to compare periods (for example, December vs January).
+2. **Filters: Channel, Device, Country.** Apply to every chart at once. Use them to ask "is this pattern true for mobile too?" without a new report.
+3. **KPI row.** Conversion rate (1.35%) is the North Star. Sessions (360,129) and Engagement rate (88.9%) show traffic volume and quality; Purchases (5,692), Revenue ($362,165) and Revenue per session ($1.01) show the money side. *How to use it:* glance here first. If conversion falls, the rest of the page tells you why.
+4. **Trend: daily sessions vs conversion rate.** Answers "is traffic healthy, and does more traffic mean more buying?" Sessions (green) peak in early December; conversion (gold, right axis) drops after mid-December and stays low into January even when traffic recovers. *How to use it:* separate seasonality from real problems before reacting to a single day.
+5. **Conversion rate by channel.** Answers "which channels bring buyers, not just visitors?" Referral converts best (1.66%); Paid Search converts worst (0.98%) even though it's a paid channel. *How to use it:* a budget conversation starter, especially for paid search.
+
+## Screen 2: The diagnostics
+
+![Lower half of the dashboard: funnel, landing pages and notes.](screenshots/tour3_annotated.jpg)
+
+1. **Funnel by device.** Answers "where does the funnel leak, and is it a device problem?" Cart rate is about 19–20% on every device and conversion is 1.3–1.4% everywhere, so the leak isn't device-specific. It's the same product-page and checkout drop we found in Milestone 3. *How to use it:* rule out "the mobile site is broken" before spending on a mobile fix.
+2. **Top 10 landing pages.** Answers "which entry pages work?" The home page brings 102,934 sessions and $187,012, about 52% of all revenue, and converts at 2.45%. Most category and product entry pages convert below 1%. *How to use it:* prioritize the pages that get traffic but don't convert. The `null` row is a known issue, explained in the notes.
+3. **Notes panel.** Definitions, caveats and known issues, so a stakeholder doesn't misread a number. *How to use it:* read it once; refer back when something looks odd.
+
+## Screen 3: Filters in action (Paid Search only)
+
+![The same dashboard filtered to Paid Search.](screenshots/tour2_annotated.jpg)
+
+1. **Channel filter set to Paid Search.** The chip shows the active selection; **Reset** (top right) clears it.
+2. **KPIs recalculate.** 15,618 sessions with the *highest* engagement rate (96.5%) but the *lowest* conversion rate (0.98%) and $0.58 revenue per session, about half the site average. Paid visitors look around but rarely buy.
+3. **Channel chart narrows to one bar**, confirming the filter is applied.
+
+## Screen 4: Filters reach both data sources
+
+![Funnel and landing page tables filtered to Paid Search.](screenshots/tour4_annotated.jpg)
+
+1. **Funnel by device (Paid Search).** Cart rate drops to about 18% on desktop and mobile, below the site-wide 19–20%.
+2. **Landing pages (Paid Search).** This table uses `v_landing_pages`, a different data source, yet it follows the same Channel filter because the field names match. Paid traffic lands mostly on the home page (4,617 sessions, 1.69% conversion); product entry pages like the Dino Game Tee convert at 0%. *How to use it:* check that ads point to pages that can actually close a sale.
+
+# Known Issues and Caveats
+
+- **Demo data.** Google obfuscates this sample with `<Other>`, `NULL` and empty values, and notes its internal consistency is limited. Totals won't match the GA4 Demo Account UI because the underlying data differs.
+- **Channel is first-user source.** The export only has the user's first acquisition source, so a returning visitor is credited to how they first arrived. 20.7% of sessions are "Unattributed (obfuscated)".
+- **`null` landing page.** 7.3% of sessions have no `page_view` event, so they have no landing page. They stay in the totals rather than being dropped.
+- **Engagement rate looks high** (about 89% overall). It's possibly a quirk of the obfuscated sample, so treat it as directional.
+- **Users not shown.** Users aren't additive across rows of the view, so the dashboard reports sessions instead.
+- **Header band width.** The green header stops a few pixels short of the right edge after we widened the canvas; cosmetic only, to fix in v2.
+
+
+# Appendix
+
+- Live dashboard: <https://lookerstudio.google.com/reporting/9368685d-8889-4c21-838c-bddadeb05c01>
+- GitHub repo: <https://github.com/gabrielarq1/CEP--Group-8>
+- GitHub Pages: <https://gabrielarq1.github.io/CEP--Group-8/GA4-6/Milestone-6-Looker-Dashboard/GA4-6-Milestone-6-Looker-Studio-Dashboard-G8.html>
+- Data sources: `gen-lang-client-0044636010.ga4_mart.v_daily_kpis` and `ga4_mart.v_landing_pages` (Milestone 5)
+- Source data: `bigquery-public-data.ga4_obfuscated_sample_ecommerce`, Nov 1, 2020 to Jan 31, 2021 ([Google, BigQuery sample dataset for GA4 ecommerce](https://developers.google.com/analytics/bigquery/web-ecommerce-demo-dataset))
