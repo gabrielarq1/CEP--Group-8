@@ -1,0 +1,278 @@
+---
+title: "IBM 6500 | Milestone 3"
+subtitle: "BigQuery Export + First 5 Queries <br> GA4 Secondary Data Series | Group 8"
+author:
+  - "Yushan Huang"
+  - "Simran Kaur"
+  - "Gabriela Raygoza Quintero"
+  - "Alondra Rodriguez"
+date: today
+format:
+  html:
+    fontcolor: "#000000"
+    toc: true
+    toc-depth: 2
+    toc-title: "Table of contents"
+    toc-location: right
+    theme: cosmo
+    css: cep-styles.css
+    embed-resources: true
+    code-copy: true
+    smooth-scroll: true
+    fig-cap-location: bottom
+    tbl-cap-location: top
+    link-external-icon: true
+    link-external-newwindow: true
+execute:
+  eval: false
+---
+
+## About the data
+
+Our CEP decision dashboard isn't receiving live traffic yet, so this milestone uses Google's public GA4 demo export, which the course allows for groups without their own GA4 data yet. It's for the Google Merchandise Store (`bigquery-public-data.ga4_obfuscated_sample_ecommerce`), used here as a stand-in. It has the exact schema a linked GA4 property writes to BigQuery, so every query here will run unchanged against our own export once it's linked. We use the same dataset in Milestones 4 and 5. Google obfuscates it on purpose, so some fields hold placeholder values (`<Other>`, `NULL`, empty strings) and its internal consistency is somewhat limited ([Google, BigQuery sample dataset for GA4 ecommerce](https://developers.google.com/analytics/bigquery/web-ecommerce-demo-dataset)).
+
+Every query is filtered to **Nov 1, 2020 to Jan 31, 2021** using `_TABLE_SUFFIX`, which is the full range of the sample. We use three counting units and name them every time: **events** (rows), **users** (distinct `user_pseudo_id`), and **sessions** (distinct `user_pseudo_id` + `ga_session_id`).
+
+All SQL is also in `milestone3_first5.sql` in the repo.
+
+# 1. Export Verification Evidence
+
+**Where the export lives.** Project `bigquery-public-data`, dataset `ga4_obfuscated_sample_ecommerce`. GA4 writes one sharded table per day named `events_YYYYMMDD`, which BigQuery groups as `events_ (92)` in the Explorer panel.
+
+![Screenshot 1. Schema of `events_20210131`. The path confirms project `bigquery-public-data`, dataset `ga4_obfuscated_sample_ecommerce`, and the nested `event_params` field (RECORD, REPEATED).](screenshots/ss1_schema.png)
+
+![Screenshot 2. Preview of `events_20210131` showing real event rows (page_view, scroll) with nested parameters such as `page_location`, `page_title` and `ga_session_id`. This single day holds 26,489 rows.](screenshots/ss2_preview.png)
+
+**Proof the tables contain rows.** This query counts the daily tables and rows in our window.
+
+``` sql
+SELECT
+  COUNT(DISTINCT _TABLE_SUFFIX)  AS daily_tables,
+  MIN(_TABLE_SUFFIX)             AS first_table,
+  MAX(_TABLE_SUFFIX)             AS last_table,
+  COUNT(*)                       AS total_events,
+  COUNT(DISTINCT user_pseudo_id) AS total_users
+FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_*`
+WHERE _TABLE_SUFFIX BETWEEN '20201101' AND '20210131';
+```
+
+![Screenshot 3. Verification query result: 92 daily tables, 20201101 to 20210131, 4,295,584 events, 270,154 users.](screenshots/ss3_verify.png)
+
+**Date range verified.** We confirmed data exists in 92 daily tables from Nov 1, 2020 to Jan 31, 2021, totaling 4,295,584 events from 270,154 users. Nov 1 to Jan 31 is exactly 92 days, so no day in the range is missing.
+
+**Freshness expectations.** With a live property, GA4 writes one finished `events_YYYYMMDD` table per day, usually the next day. If streaming export is turned on, an `events_intraday_YYYYMMDD` table fills during the day and is replaced once the daily table lands. Events that arrive late can still update a daily table for up to 72 hours, so the last three days should be treated as provisional. The public sample is static, so it has no intraday tables and won't change.
+
+# 2. First 5 Queries
+
+## Q1. Events per day: is tracking alive and stable?
+
+``` sql
+SELECT
+  PARSE_DATE('%Y%m%d', event_date) AS day,
+  COUNT(*)                         AS events,
+  COUNT(DISTINCT user_pseudo_id)   AS users,
+  COUNT(DISTINCT CONCAT(user_pseudo_id, '-',
+        CAST((SELECT value.int_value FROM UNNEST(event_params)
+              WHERE key = 'ga_session_id') AS STRING))) AS sessions
+FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_*`
+WHERE _TABLE_SUFFIX BETWEEN '20201101' AND '20210131'
+GROUP BY day
+ORDER BY day;
+```
+
+![Q1 result in BigQuery (first 13 of 92 rows).](screenshots/q1_results.png)
+
+![Daily events across all 92 days, charted from the Q1 output.](screenshots/q1_chart.png)
+
+**Output summary.** One row per day with events, users and sessions. Daily events range from 21,355 (Dec 25) to 92,199 (Dec 8), and the 92 days add up to 4,295,584, matching the verification total exactly.
+
+**What this measures.** Daily volume in three units, so we can see whether tracking runs every day and whether the counts move together.
+
+**What we see.** Tracking is alive every day with no gaps or zero days. There's a steady weekly rhythm: weekdays average about 51,900 events and weekends about 34,100. Volume builds through November, peaks in the first two weeks of December (Dec 8 hit 92,199 events and 6,689 users), then drops to its lowest from Christmas Eve through Jan 3 before settling back to a normal weekly pattern in January. One thing stands out: average daily users stay fairly flat (about 3,100 in November, 3,800 in December, 3,400 in January), but events per user fall from about 15.7 to 11.3. So January has a similar audience doing less on the site.
+
+**Why it matters.** This is the check we run before trusting any other number. The weekly cycle and holiday dip are what real shopping behavior looks like, so the export looks healthy. A flat line, a zero day or a sudden step that doesn't follow the calendar would point to a broken tag instead. The drop in events per user also tells the business that January's problem is engagement, not traffic. More ad spend to bring people in wouldn't fix that on its own.
+
+**Caveats.** Seasonality from early-December gift shopping is real here, so the December peak and holiday drop shouldn't be read as tracking changes. Interestingly, Black Friday (Nov 27) wasn't the peak; Dec 8 was. Sessions run only 1.06 to 1.19 per user per day, so most people visit once a day. The session key comes from `ga_session_id`, so any event missing that parameter would collapse into one null session per user.
+
+## Q2. Top events: do the key events exist and are they named correctly?
+
+``` sql
+SELECT
+  event_name,
+  COUNT(*)                       AS event_count,
+  COUNT(DISTINCT user_pseudo_id) AS users,
+  ROUND(100 * COUNT(*) / SUM(COUNT(*)) OVER (), 2) AS pct_of_events
+FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_*`
+WHERE _TABLE_SUFFIX BETWEEN '20201101' AND '20210131'
+GROUP BY event_name
+ORDER BY event_count DESC;
+```
+
+![Q2 result in BigQuery (top 14 of 17 events; the remaining three are purchase, click and view_item_list).](screenshots/q2_results.png)
+
+| Rank | event_name     | event_count | users | \% of events |
+|-----:|----------------|------------:|------:|-------------:|
+|   15 | purchase       |       5,692 | 4,419 |         0.13 |
+|   16 | click          |       1,446 | 1,010 |         0.03 |
+|   17 | view_item_list |          71 |    44 |         0.00 |
+
+: Rows 15–17 of the Q2 output, below the screenshot fold. {.striped}
+
+**Output summary.** 17 distinct event names. Four automatic events (page_view, user_engagement, scroll, session_start) make up about 76% of all events, while purchase is 0.13%.
+
+**What this measures.** Which events exist in the export, how often each fires, and how many users fire it.
+
+**What we see.** Every ecommerce event we need for the funnel is here with standard GA4 names: view_item, add_to_cart, begin_checkout, add_shipping_info, add_payment_info and purchase. Read by users, they fall in the order you'd expect, from 61,252 users viewing an item down to 4,419 who purchased. Nearly everyone who begins checkout also adds shipping (9,715 vs 9,714), but only 5,751 reach the payment step. `first_visit` covers 257,314 of the 270,154 users, so about 95% of the audience is new in this window. One event looks broken: `view_item_list` fired only 71 times all quarter, even though users opened 386,068 product views and clicked 31,007 list items (`select_item`). Listing pages clearly exist, so that event is almost certainly under-tracked rather than unused.
+
+**Why it matters.** Q5 relies on these names being exact, and they are, so the funnel can be trusted step by step. The `view_item_list` gap is exactly the kind of instrumentation problem this query is meant to catch. Any report on category or search-list performance would be wrong until it's fixed. The shipping-to-payment drop is the first hint of where checkout loses people, which Q5 measures directly.
+
+**Caveats.** These are event counts unless the users column is named. page_view's 1.35 million events come from about 270,000 users, so big counts don't mean a big audience. Two small inconsistencies come from the dataset itself: `session_start` has about 3,000 fewer users than the total, and 148 users have more than one `first_visit`. Google notes that the sample's internal consistency is limited because of obfuscation, so we treat these as dataset artifacts, not tracking errors.
+
+## Q3. Top pages: which pages get the most views?
+
+This query extracts `page_title` and `page_location` from the nested `event_params` array with `UNNEST`, and strips query strings so the same page isn't split into many rows.
+
+``` sql
+WITH page_views AS (
+  SELECT
+    user_pseudo_id,
+    (SELECT value.string_value FROM UNNEST(event_params) WHERE key = 'page_title') AS page_title,
+    REGEXP_REPLACE(
+      (SELECT value.string_value FROM UNNEST(event_params) WHERE key = 'page_location'),
+      r'\?.*$', '') AS page_path
+  FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_*`
+  WHERE _TABLE_SUFFIX BETWEEN '20201101' AND '20210131'
+    AND event_name = 'page_view'
+)
+SELECT
+  page_title,
+  page_path,
+  COUNT(*)                       AS page_views,
+  COUNT(DISTINCT user_pseudo_id) AS users
+FROM page_views
+GROUP BY page_title, page_path
+ORDER BY page_views DESC
+LIMIT 15;
+```
+
+![Q3 result in BigQuery (first 13 of 15 rows; the full output is in the table below).](screenshots/q3_results.png)
+
+| \# | Page (title shortened) | Path | page_views | users |
+|--------------:|---------------|---------------|--------------:|--------------:|
+| 1 | Home | shop.googlemerchandisestore.com/ | 183,071 | 93,510 |
+| 2 | Apparel | /Google+Redesign/Apparel | 81,680 | 50,192 |
+| 3 | Shopping Cart | /basket.html | 78,876 | 22,720 |
+| 4 | Home | /store.html | 73,568 | 32,324 |
+| 5 | Google Online Store | googlemerchandisestore.com/ | 61,893 | 34,686 |
+| 6 | Men's / Unisex Apparel | /Google+Redesign/Apparel/Mens | 46,387 | 21,580 |
+| 7 | Google Online Store | www.googlemerchandisestore.com/ | 42,573 | 24,938 |
+| 8 | Log In | /signin.html | 40,887 | 21,518 |
+| 9 | YouTube (Shop by Brand) | /Google+Redesign/Shop+by+Brand/YouTube | 40,359 | 26,663 |
+| 10 | Sale | /Google+Redesign/Clearance | 38,334 | 20,938 |
+| 11 | New | /Google+Redesign/New | 28,506 | 18,061 |
+| 12 | Google Dino Game Tee | /Google+Redesign/Apparel/Google+Dino+Game+Tee | 27,472 | 19,036 |
+| 13 | Store search results | /asearch.html | 27,309 | 14,905 |
+| 14 | Drinkware | /Google+Redesign/Lifestyle/Drinkware | 25,617 | 15,477 |
+| 15 | Bags | /Google+Redesign/Lifestyle/Bags | 22,476 | 14,358 |
+
+: Q3 full output. Paths starting with "/" are on shop.googlemerchandisestore.com; titles shortened by dropping "\| Google Merchandise Store". {.striped}
+
+**Output summary.** The 15 most viewed pages with page views and distinct users. The home page leads, followed by the Apparel category and the shopping cart.
+
+**What this measures.** Where attention goes on the site, measured as page_view events and as distinct users, using `page_title` and `page_location` pulled out of `event_params` with `UNNEST`.
+
+**What we see.** The home page is really four rows: `shop…/`, `shop…/store.html`, `googlemerchandisestore.com/` and `www.googlemerchandisestore.com/`. Together they account for 361,105 page views, about 27% of all page views. Apparel is the strongest category by far (Apparel plus Men's/Unisex), and the Google Dino Game Tee is the only single product in the top 15. The cart stands out: 78,876 views from 22,720 users, about 3.5 views per user, while every other page sits around 1.6 to 2. The sign-in page ranks 8th, with 40,887 views.
+
+**Why it matters.** Apparel is where shoppers spend their attention, so product, merchandising and promo work there reach the most people. The cart pattern suggests people keep coming back to it without finishing, the same hesitation we saw in Q2 between shipping and payment. A sign-in page this high is worth checking too: if checkout forces login, that could be part of the drop. The home page split is a reporting problem. Any "top page" report that doesn't merge those URLs undercounts the home page by more than half.
+
+**Caveats.** Page views count reloads and repeat visits, so users is the fairer measure of reach. Users can't be added across rows, because one person can view several pages. We stripped query strings from URLs, but not hostnames or `/store.html`, so a production version should normalize those into one home page. More users viewed the cart (22,720) than fired add_to_cart (12,545), likely because people open the cart icon without adding anything. No `<Other>` or `NULL` values appeared in the top 15, but they may exist further down the list.
+
+## Q4. Acquisition: which source / medium brings users in?
+
+``` sql
+SELECT
+  traffic_source.source          AS source,
+  traffic_source.medium          AS medium,
+  COUNT(DISTINCT user_pseudo_id) AS users,
+  COUNT(DISTINCT IF(event_name = 'purchase', user_pseudo_id, NULL)) AS purchasers,
+  ROUND(100 * SAFE_DIVIDE(
+    COUNT(DISTINCT IF(event_name = 'purchase', user_pseudo_id, NULL)),
+    COUNT(DISTINCT user_pseudo_id)), 2) AS purchaser_rate_pct
+FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_*`
+WHERE _TABLE_SUFFIX BETWEEN '20201101' AND '20210131'
+GROUP BY source, medium
+ORDER BY users DESC
+LIMIT 15;
+```
+
+![Q4 result in BigQuery (all 12 source / medium pairs).](screenshots/q4_results.png)
+
+**Output summary.** Only 12 source / medium pairs exist. Google organic brings the most users (103,487), followed by direct (75,951). Purchaser rates range from about 1% to 3.8%.
+
+**What this measures.** Which source and medium first brought each user to the site, and what share of those users went on to purchase in the window.
+
+**What we see.** Google is the main channel: organic and paid search together make up about 36% of user rows, and organic alone 31%. Direct is next at 23% and converts slightly better than organic (1.39% vs 1.19%). Paid search (google / cpc) has 15,527 users but the weakest purchaser rate of the real channels, 0.98%, lower than free organic traffic. About a third of user rows (34%) sit under `<Other>` or `(data deleted)`, and the `(data deleted)` group has the highest purchaser rate, 3.79%. The store's own domain also shows up as a referral (shop.googlemerchandisestore.com, 26,065 users), with a 2.18% purchaser rate.
+
+**Why it matters.** The store depends heavily on Google, so a ranking drop or algorithm change would hit traffic hard. Paid search converting below organic is a budget question worth raising: either the targeting brings low-intent visitors or the landing pages don't match the ads. The self-referral is a setup problem. In a real property, the store's own domain should be listed as an unwanted referral so returning shoppers aren't credited to "referral" instead of their real source. It also likely hides some of our best customers, given that row's above-average rate.
+
+**Caveats.** `traffic_source` is the user's *first* acquisition source, not the source of each session, so these rates credit everything to how a person first arrived. This won't match GA4's session-based acquisition reports. `<Other>` and `(data deleted)` are deliberate obfuscation in the public sample, so a third of acquisition can't be attributed. That's a dataset limit, not a tracking failure, but it means channel shares here are rough. The user counts across rows add up to 333,388, more than the 270,154 total users, so some users appear under more than one source. That's another sign of the dataset's limited internal consistency, and it's why we don't sum this column. `(direct) / (none)` also tends to include untagged links and app traffic, not only people typing the URL.
+
+## Q5. Ecommerce funnel: view_item → add_to_cart → begin_checkout → purchase
+
+``` sql
+WITH steps AS (
+  SELECT
+    COUNT(DISTINCT IF(event_name = 'view_item',      user_pseudo_id, NULL)) AS s1_view_item,
+    COUNT(DISTINCT IF(event_name = 'add_to_cart',    user_pseudo_id, NULL)) AS s2_add_to_cart,
+    COUNT(DISTINCT IF(event_name = 'begin_checkout', user_pseudo_id, NULL)) AS s3_begin_checkout,
+    COUNT(DISTINCT IF(event_name = 'purchase',       user_pseudo_id, NULL)) AS s4_purchase
+  FROM `bigquery-public-data.ga4_obfuscated_sample_ecommerce.events_*`
+  WHERE _TABLE_SUFFIX BETWEEN '20201101' AND '20210131'
+)
+SELECT
+  s1_view_item, s2_add_to_cart, s3_begin_checkout, s4_purchase,
+  ROUND(100 * SAFE_DIVIDE(s2_add_to_cart,    s1_view_item),      1) AS view_to_cart_pct,
+  ROUND(100 * SAFE_DIVIDE(s3_begin_checkout, s2_add_to_cart),    1) AS cart_to_checkout_pct,
+  ROUND(100 * SAFE_DIVIDE(s4_purchase,       s3_begin_checkout), 1) AS checkout_to_purchase_pct,
+  ROUND(100 * SAFE_DIVIDE(s4_purchase,       s1_view_item),      2) AS view_to_purchase_pct
+FROM steps;
+```
+
+![Q5 result in BigQuery.](screenshots/q5_results.png)
+
+![Full checkout funnel by distinct users. The four main steps come from Q5; add_shipping_info and add_payment_info come from the users column in Q2.](screenshots/q5_chart.png)
+
+**Output summary.** 61,252 users viewed a product, 12,545 added to cart (20.5%), 9,715 began checkout (77.4% of carts) and 4,419 purchased (45.5% of checkouts). Overall, 7.21% of product viewers bought something.
+
+**What this measures.** How many users reach each stage of buying and where the biggest drop happens. For the store, our North Star is purchasers. For the CEP dashboard, the same structure will map to evidence_viewed → filter_applied → evidence_downloaded.
+
+**What we see.** The biggest loss is at the very top: about 80% of people who view a product never add it to cart, so 48,707 users drop out there. Once something is in the cart, most people start checkout (77%). Then the funnel leaks again: fewer than half of checkouts end in a purchase. Adding the two middle checkout steps from Q2 shows exactly where. Almost everyone who begins checkout enters shipping info (9,714 of 9,715), but only 59% of them go on to enter payment info. That shipping-to-payment step alone loses 3,963 users, three times more than the final payment-to-purchase step (1,332).
+
+**Why it matters.** There are two separate problems with two different owners. The view-to-cart drop is a product page problem (price, images, sizing, stock). With apparel as the top category in Q3, size and fit information is the first thing to test. The shipping-to-payment drop is a checkout problem, and the usual cause at that point is the shipping cost or delivery date showing up for the first time. Testing free-shipping thresholds or showing shipping costs on the product page would target the step losing the most committed buyers. Together with the repeated cart visits and the high-ranking sign-in page in Q3, it points to hesitation late in checkout rather than a lack of interest.
+
+**Caveats.** This is a "did each step at some point in the window" funnel counted by users, not a strict in-order sequence within one session, so it gives higher conversion rates than a session-based funnel. It's possible to be counted at purchase without a recorded view_item, though no step here has more users than the step before it, which is a good sign the events are wired correctly. Revenue isn't included; this measures how many people buy, not how much.
+
+# 3. GA4 UI vs BigQuery: Why the Numbers Won't Match
+
+If our BigQuery numbers are a few percent off from the GA4 interface, that's expected. Here's why.
+
+**Timing.** BigQuery gets finished daily tables, and late events can update a day for up to 72 hours. The GA4 UI shows data as it processes. Comparing the same day at different times will give different results, so we compare only days that are at least three days old.
+
+**Definitions and counting.** In BigQuery we count users and sessions exactly with `COUNT(DISTINCT)`. GA4 reports estimate those counts with HyperLogLog++, which has a small error margin. GA4 also has its own session rules and attribution (session source, data-driven attribution for key events), while the export's `traffic_source` is first-user source. Same label, different logic.
+
+**Thresholds and reporting behavior.** The GA4 UI can hide rows when user counts are small (data thresholds, mainly with Google signals on), sample data in Explorations, and roll long-tail values into `(other)` when a report hits its row limit. BigQuery has none of these, so it often shows *more* detail than the UI.
+
+**Consent mode.** When a visitor declines analytics cookies, GA4 may send cookieless pings. In the UI, behavioral modeling can fill in estimated users and conversions. That modeled data isn't in the export. In BigQuery those events appear without a stable `user_pseudo_id`, so they inflate event counts but can't be tied to users or sessions.
+
+**Filters and export limits.** Internal or developer traffic filters that are active exclude that data from the property, so it won't appear in either place. Filters still in testing only tag events, and those tagged events will show up in BigQuery unless we filter them out ourselves. Standard properties also have a daily export cap of one million events; going over it can stop the daily export.
+
+**Specific to this dataset.** Google notes the public sample can't be compared with the GA4 Demo Account for the Merchandise Store because the underlying data is different. So for this milestone a mismatch with the demo account's UI is guaranteed and isn't a sign our SQL is wrong.
+
+**What we'll do.** Treat BigQuery as the source for exact, reproducible numbers and the GA4 UI as a quick directional check. When we report a metric, we'll say which unit we used and where it came from. A gap within a few percent is normal; a gap of 20% or more means something to investigate.
+
+# Appendix
+
+-   **GitHub Repository:** <https://github.com/gabrielarq1/CEP--Group-8/tree/main/GA4-3/Milestone-3-BigQuery-Export>
+-   **GitHub Pages:** <https://gabrielarq1.github.io/CEP--Group-8/GA4-3/Milestone-3-BigQuery-Export/Milestone-3-BigQuery-Export-First-5-Queries-G8.html>
+-   SQL file: `milestone3_first5.sql`
+-   Dataset: `bigquery-public-data.ga4_obfuscated_sample_ecommerce`, Nov 1, 2020 to Jan 31, 2021
