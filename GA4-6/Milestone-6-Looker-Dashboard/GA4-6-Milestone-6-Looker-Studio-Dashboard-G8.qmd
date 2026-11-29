@@ -85,7 +85,7 @@ To prove the filters work across both data sources, we filtered to **Paid Search
 
 **North Star vs diagnostics.** We chose conversion rate as our North Star: the share of sessions that end in at least one purchase. For us, it's the clearest single sign of whether the store is turning visitors into buyers. We treat everything else on the page as a diagnostic. Sessions and engagement tell us whether enough of the right people are arriving. The channel, device, funnel and landing page views help us work out why conversion moved. We designed the page to be read top to bottom: start with the North Star, then use the diagnostics to find the cause.
 
-## Screen 1: The overview
+## The Headline View: KPIs and Trends
 
 ![Top of the dashboard with numbered callouts.](screenshots/tour1_annotated.jpg)
 
@@ -95,7 +95,7 @@ To prove the filters work across both data sources, we filtered to **Paid Search
 4. **Trend: daily sessions vs conversion rate.** Answers "is traffic healthy, and does more traffic mean more buying?" Sessions (green) peak in early December; conversion (gold, right axis) drops after mid-December and stays low into January even when traffic recovers. *How to use it:* separate seasonality from real problems before reacting to a single day.
 5. **Conversion rate by channel.** Answers "which channels bring buyers, not just visitors?" Referral converts best (1.66%); Paid Search converts worst (0.98%) even though it's a paid channel. *How to use it:* a budget conversation starter, especially for paid search.
 
-## Screen 2: The diagnostics
+## Finding the Cause: Funnel and Landing Pages
 
 ![Lower half of the dashboard: funnel, landing pages and notes.](screenshots/tour3_annotated.jpg)
 
@@ -103,7 +103,7 @@ To prove the filters work across both data sources, we filtered to **Paid Search
 2. **Top 10 landing pages.** Answers "which entry pages work?" The home page brings 102,934 sessions and $187,012, about 52% of all revenue, and converts at 2.45%. Most category and product entry pages convert below 1%. *How to use it:* prioritize the pages that get traffic but don't convert. The `null` row is a known issue, explained in the notes.
 3. **Notes panel.** Definitions, caveats and known issues, so a stakeholder doesn't misread a number. *How to use it:* read it once; refer back when something looks odd.
 
-## Screen 3: Filters in action (Paid Search only)
+## Segment Check: Paid Search Only
 
 ![The same dashboard filtered to Paid Search.](screenshots/tour2_annotated.jpg)
 
@@ -111,7 +111,7 @@ To prove the filters work across both data sources, we filtered to **Paid Search
 2. **KPIs recalculate.** 15,618 sessions with the *highest* engagement rate (96.5%) but the *lowest* conversion rate (0.98%) and $0.58 revenue per session, about half the site average. Paid visitors look around but rarely buy.
 3. **Channel chart narrows to one bar**, confirming the filter is applied.
 
-## Screen 4: Filters reach both data sources
+## Filters Across Both Data Sources
 
 ![Funnel and landing page tables filtered to Paid Search.](screenshots/tour4_annotated.jpg)
 
