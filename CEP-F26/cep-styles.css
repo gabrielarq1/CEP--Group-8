@@ -1,5 +1,5 @@
 /* Group 8 CEP styles: CPP green + gold accents, one font throughout (Source Sans, same as the MSDM template) */
-:root { --cep-green: #1E4D2B; --cep-gold: #E0B12B; --cep-gray: #5f6368; }
+:root { --cep-green: #1E4D2B; --cep-gold: #E0B12B; --cep-gray: #000000; }
 
 body, h1, h2, h3, h4, .title, .subtitle, caption, figcaption, table,
 #TOC, #toc-title, .mermaid, .mermaid * {
@@ -16,8 +16,8 @@ h1:not(.title) {
 h2 { color: var(--cep-green); font-weight: 700; border-bottom: none; padding-bottom: .35rem; }
 h2::after { content: ""; display: block; width: 50px; height: 3px; background: var(--cep-gold); margin-top: .5rem; }
 
-h3 { color: var(--cep-green); font-weight: 700; font-style: italic; }
-h4 { color: var(--cep-green); font-weight: 400; font-style: italic; }
+h3 { color: var(--cep-green); font-weight: 700; font-style: normal; }
+h4 { color: var(--cep-green); font-weight: 700; font-style: normal; }
 
 /* Section numbers in muted gray */
 .header-section-number { color: var(--cep-gray); }
@@ -42,15 +42,15 @@ h4 { color: var(--cep-green); font-weight: 400; font-style: italic; }
 #title-block-header .quarto-title-meta-contents p { color: #fff; }
 
 /* Right-side table of contents */
-#toc-title { color: #444; font-weight: 400; font-size: .95rem; }
+#toc-title { color: #000; font-weight: 400; font-size: .95rem; }
 #TOC { font-size: .9rem; line-height: 1.35; }
-#TOC > ul > li > a { text-transform: uppercase; font-weight: 700; color: #222; }
-#TOC ul ul a { color: #444; }
+#TOC > ul > li > a { text-transform: uppercase; font-weight: 700; color: #000; }
+#TOC ul ul a { color: #000; }
 #TOC a.active { color: var(--cep-green); border-left-color: var(--cep-green); }
 
 /* Tables and captions */
 caption, figcaption { font-weight: 700; color: inherit; }
-table { font-size: 12pt; }
+table { font-size: 13pt; }
 thead th { border-bottom: 2px solid var(--cep-green) !important; }
 
 /* Title page block */
@@ -77,9 +77,20 @@ thead th { border-bottom: 2px solid var(--cep-green) !important; }
   display: block !important; visibility: visible !important; height: auto !important;
 }
 #TOC .quarto-other-links h2 {
-  color: #444; font-size: .95rem; font-weight: 400; margin-top: 1.25rem; padding-bottom: 0;
+  color: #000; font-size: .95rem; font-weight: 400; margin-top: 1.25rem; padding-bottom: 0;
 }
 #TOC .quarto-other-links h2::after { display: none; }
-#TOC .quarto-other-links a { color: #444; text-transform: none; font-weight: 400; }
+#TOC .quarto-other-links a { color: #000; text-transform: none; font-weight: 400; }
 #TOC .quarto-other-links a:hover { color: var(--cep-green); }
 #TOC .quarto-other-links i { margin-right: .35rem; }
+
+/* Dec 2026: all body text black, no italics, slightly larger type */
+body, p, li, td, th, caption, figcaption, .figure-caption, .table-caption, blockquote,
+.csl-entry, .quarto-title-meta-heading, .header-section-number { color: #000 !important; }
+#title-block-header .quarto-title-meta-heading { color: var(--cep-gold) !important; }
+#title-block-header .quarto-title-meta-contents, #title-block-header .quarto-title-meta-contents p { color: #fff !important; }
+em, i, cite, .csl-entry i, figcaption, caption, h1, h2, h3, h4, h5, h6 { font-style: normal !important; }
+body { font-size: 1.1rem; }
+#TOC { font-size: .95rem; }
+#title-block-header .subtitle, #title-block-header p.subtitle { color: var(--cep-gold) !important; }
+#title-block-header .title { color: #fff !important; }
