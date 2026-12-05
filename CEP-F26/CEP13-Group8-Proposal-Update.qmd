@@ -27,7 +27,7 @@ format:
         #title-block-header .quarto-title-meta-heading { color:#f0d58a; opacity:1; font-size:.78rem; letter-spacing:.08em; }
         #title-block-header .quarto-title-meta-contents { color:white; }
         #title-block-header .quarto-title-meta-contents p { white-space:normal; margin-bottom:.15rem; }
-        h2 { color:var(--cep-green); font-weight:700; font-size:1.55rem; border-bottom:1px solid #dce4dd; padding-bottom:.45rem; margin-top:2.1rem; }
+        h2 { color:var(--cep-green); font-weight:700; font-size:1.55rem; border-bottom:1px solid #3d9647; padding-bottom:.45rem; margin-top:2.1rem; }
         h3 { color:var(--cep-green); font-size:1.15rem; font-weight:700; }
         a { color:var(--cep-green); text-underline-offset:3px; }
         a:hover { color:#856817; }
@@ -121,6 +121,11 @@ In this project, CALIPER is used to evaluate the consistency and accuracy of AI-
 
 The revised report covers Chapters 1–3, including the project background, research problem, project and analytics objectives, client and competitor analysis, data sources, and proposed methodology. It reflects the final proposal and updated team responsibilities.
 
+::: {.resource}
+[View the complete written report](https://gabrielarq1.github.io/CEP--Group-8/CEP-F26/Group8-CEP-F26.html)
+:::
+
+
 ## Faculty Project Lead Feedback
 
 Our Faculty Project Lead, Dr. Lin, provided positive feedback on our 
@@ -144,9 +149,6 @@ Based on the feedback received, our team will focus on developing
 a concrete execution plan for the upcoming semester, with clearly 
 defined milestones and responsibilities for each analytical objective.
 
-::: {.resource}
-[View the complete written report](https://gabrielarq1.github.io/CEP--Group-8/CEP-F26/Group8-CEP-F26.html)
-:::
 
 ## Presentation Slides
 
