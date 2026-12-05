@@ -539,8 +539,7 @@ This project does not collect survey data. All four AOs use secondary data, name
 | Outcome-code crosswalk | The dataset stores outcome categories as 44 numeric codes. A draft crosswalk in the project data folder maps each code to its name using Table 3 and the authors' R script; Dr. Lin checks it before use |
 | Primary articles | 166 full-text PDFs shared with the team (Dr. Lin's 16 October update), obtained through the Cal Poly Pomona library and kept in a private folder under a signed Research Paper Access and Use Acknowledgment. Never stored or posted publicly |
 | New studies (AO4) | Records from EBSCO, ScienceDirect, and ProQuest Dissertations and Theses, with Google Scholar for citation searching, published after the anchor search period |
-| Transfer test (spring, if on schedule) | @eisend2025, with Dataverse replication data (CC BY 4.0) |
-
+| Transfer test (spring, if on schedule) | @eisend2025, with Dataverse replication data, https://doi.org/10.7910/DVN/ZZWIHC (CC BY 4.0) |
 : Data Sources {#tbl-data}
 
 ### Population
